@@ -21,6 +21,7 @@ class MonitorService : Service() {
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
     private val wm by lazy { getSystemService(WindowManager::class.java) }
     private val nm by lazy { getSystemService(NotificationManager::class.java) }
+    private val names by lazy { AppNames(this) }
     private var overlay: View? = null
     private var active: String? = null
     private var cursor = 0L
@@ -79,19 +80,19 @@ class MonitorService : Service() {
             }
         }
         add(now); cursor = now
-        summary = "Monitoring active\nCurrent: " + (active ?: "Waiting for app switch") + "\nToday's observed usage\n" + totals.entries.sortedByDescending { it.value }.joinToString("\n") { it.key + ": " + it.value/60000 + "m " + (it.value/1000)%60 + "s" }
+        summary = "Monitoring active\nCurrent: " + (active?.let { names.label(it) } ?: "Waiting for app switch") + "\nToday's observed usage\n" + totals.entries.sortedByDescending { it.value }.joinToString("\n") { names.label(it.key) + ": " + it.value/60000 + "m " + (it.value/1000)%60 + "s" }
         val target = prefs.getString("limited",null)
         val limit = prefs.getInt("minutes",1)*60000L
         val key = "$target:$limit:$day"
         if (key != reminderKey) { reminderKey = key; lastReminder = 0; hide() }
         if (active != target) hide()
-        if (target != null && active == target && (totals[target] ?: 0) >= limit && SystemClock.elapsedRealtime()-lastReminder >= 300000L || target != null && active == target && (totals[target] ?: 0) >= limit && lastReminder == 0L) {
+        if (target != null && active == target && (totals[target] ?: 0) >= limit && (lastReminder == 0L || SystemClock.elapsedRealtime()-lastReminder >= 300000L)) {
             lastReminder = SystemClock.elapsedRealtime()
-            remind(target ?: return, limit)
+            remind(target, limit)
         }
     }
     private fun remind(pkg: String, limit: Long) {
-        val msg = "$pkg has reached its " + limit/60000 + " minute limit. Consider taking a break."
+        val msg = names.label(pkg) + " has reached its " + limit/60000 + " minute limit. Observed today: " + (totals[pkg] ?: 0)/60000 + "m " + ((totals[pkg] ?: 0)/1000)%60 + "s. Consider taking a break."
         if (Settings.canDrawOverlays(this)) {
             hide()
             val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32,32,32,32); setBackgroundColor(0xffeeeeee.toInt()) }
