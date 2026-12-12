@@ -8,13 +8,21 @@ import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
 import android.widget.*
+import com.trackmyfocus.data.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var status: TextView
     private lateinit var saved: TextView
     private lateinit var permissions: TextView
-    private val prefs by lazy { getSharedPreferences("focus", MODE_PRIVATE) }
+    private val repo by lazy { UsageRepository(this) }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val edits = Mutex()
+    private lateinit var limitRows: LinearLayout
+    private fun edit(action: suspend () -> Unit) { scope.launch { try { edits.withLock { repo.importLegacy(); action(); renderLimits() } } catch (e: CancellationException) { throw e } catch (e: Exception) { Toast.makeText(this@MainActivity,"Limit operation failed",Toast.LENGTH_LONG).show() } } }
     private val names by lazy { AppNames(this) }
     private fun usageGranted() = getSystemService(AppOpsManager::class.java)
         .checkOpNoThrow("android:get_usage_stats", android.os.Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
@@ -26,9 +34,21 @@ class MainActivity : Activity() {
             "\nAndroid battery exemption: " + state(getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) +
             "\nXiaomi No restrictions / Autostart: verify manually"
     }
-    private fun refreshSaved() {
-        val pkg = prefs.getString("limited", null)
-        saved.text = if (pkg == null) "Saved limit: none" else "Saved limit: " + names.label(pkg) + " — " + prefs.getInt("minutes",1) + " min/day"
+    private fun refreshSaved() = edit {}
+    private suspend fun renderLimits() {
+        val limits = repo.limits()
+        saved.text = "Saved limits: " + limits.size
+        limitRows.removeAllViews()
+        for (limit in limits) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            row.addView(TextView(this).apply { text = names.label(limit.pkg) + " — " + limit.minutes + " min/day" })
+            row.addView(CheckBox(this).apply {
+                text = "Enabled"; isChecked = limit.enabled
+                setOnCheckedChangeListener { _, checked -> edit { repo.saveLimit(limit.copy(enabled = checked)) } }
+            })
+            row.addView(Button(this).apply { text = "Remove limit"; setOnClickListener { edit { repo.removeLimit(limit.pkg) } } })
+            limitRows.addView(row)
+        }
     }
     private fun openSettings(intent: Intent) {
         try { startActivity(intent) } catch (_: ActivityNotFoundException) {
@@ -61,7 +81,7 @@ class MainActivity : Activity() {
         scroll.requestApplyInsets()
         fun label(s: String) = TextView(this).apply { text = s; textSize = 18f; root.addView(this) }
         fun button(s: String, action: () -> Unit) { root.addView(Button(this).apply { text = s; setOnClickListener { action() } }) }
-        label("Track My Focus 0.1.1")
+        label("Track My Focus 0.2.0")
         label("Visible, local monitoring for your own device. Foreground time is an estimate. You can stop at any time.")
         permissions = label("")
         button("Grant Usage Access") { openSettings(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
@@ -80,27 +100,24 @@ class MainActivity : Activity() {
         val picker = Spinner(this)
         picker.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, apps.map { it.loadLabel(packageManager).toString() })
         root.addView(picker)
-        val selected = apps.indexOfFirst { it.activityInfo.packageName == prefs.getString("limited",null) }
-        if (selected >= 0) picker.setSelection(selected)
         label("Daily usage limit (minutes)")
-        val minutes = EditText(this).apply { inputType = 2; setText(prefs.getInt("minutes",1).toString()); hint = "1–1440" }
+        val minutes = EditText(this).apply { inputType = 2; setText("1"); hint = "1–1440" }
         root.addView(minutes)
         saved = label("")
+        limitRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; root.addView(this) }
         refreshSaved()
         button("Save selected app limit") {
             val app = apps.getOrNull(picker.selectedItemPosition)
             val limit = minutes.text.toString().toIntOrNull()
             if (app != null && limit != null && limit in 1..1440) {
-                prefs.edit().putString("limited", app.activityInfo.packageName).putInt("minutes",limit).apply()
-                refreshSaved()
-                Toast.makeText(this,"Limit saved",Toast.LENGTH_SHORT).show()
+                edit { repo.saveLimit(AppLimit(app.activityInfo.packageName,limit)); Toast.makeText(this@MainActivity,"Limit saved",Toast.LENGTH_SHORT).show() }
             } else minutes.error = "Select an app and enter 1–1440 minutes"
         }
         button("Start monitoring") {
             if (!usageGranted()) Toast.makeText(this,"Grant Usage Access first",Toast.LENGTH_LONG).show()
             else startForegroundService(Intent(this, MonitorService::class.java))
         }
-        button("Stop monitoring") { stopService(Intent(this, MonitorService::class.java)) }
+        button("Stop monitoring") { if (MonitorService.running) startService(Intent(this, MonitorService::class.java).setAction("stop")) }
         status = label(MonitorService.summary)
     }
     override fun onResume() { super.onResume(); refreshPermissions(); refreshSaved() }
@@ -109,5 +126,6 @@ class MainActivity : Activity() {
         refreshPermissions()
     }
     override fun onStart() { super.onStart(); handler.post(refresh) }
+    override fun onDestroy() { scope.cancel(); super.onDestroy() }
     override fun onStop() { handler.removeCallbacks(refresh); super.onStop() }
 }
