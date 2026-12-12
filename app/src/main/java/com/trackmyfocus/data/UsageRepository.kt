@@ -3,6 +3,10 @@ package com.trackmyfocus.data
 import android.content.Context
 import androidx.room.withTransaction
 import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 class UsageRepository(context: Context) {
     private val app = context.applicationContext
@@ -24,11 +28,12 @@ class UsageRepository(context: Context) {
         }
     }
     suspend fun prune(today: LocalDate = LocalDate.now()) = db.usage().prune(today.minusDays(89).toString())
-    suspend fun importLegacy() {
+    companion object { private val migrationLock = Mutex() }
+    suspend fun importLegacy() = migrationLock.withLock { withContext(Dispatchers.IO) {
         val prefs = app.getSharedPreferences("focus", Context.MODE_PRIVATE)
-        val pkg = prefs.getString("limited", null) ?: return
+        val pkg = prefs.getString("limited", null) ?: return@withContext
         val minutes = prefs.getInt("minutes", 1).coerceIn(1,1440)
         db.limits().importLegacy(AppLimit(pkg, minutes))
-        prefs.edit().remove("limited").remove("minutes").commit()
-    }
+        check(prefs.edit().remove("limited").remove("minutes").commit())
+    } }
 }

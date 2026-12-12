@@ -10,12 +10,15 @@ import android.view.WindowInsets
 import android.widget.*
 import com.trackmyfocus.data.*
 import kotlinx.coroutines.*
+import java.time.LocalDate
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var status: TextView
+    private lateinit var daily: TextView
+    private var dailyJob: Job? = null
     private lateinit var saved: TextView
     private lateinit var permissions: TextView
     private val repo by lazy { UsageRepository(this) }
@@ -59,7 +62,15 @@ class MainActivity : Activity() {
     }
     private val refresh = object : Runnable {
         override fun run() {
-            status.text = MonitorService.summary
+            status.text = MonitorService.summary.substringBefore("\nToday\u0027s observed usage")
+            if (dailyJob?.isActive != true) dailyJob = scope.launch {
+                try {
+                    val date = LocalDate.now().toString()
+                    val snapshot = MonitorService.snapshot?.takeIf { it.first == date }?.second
+                    val rows = if (snapshot != null) snapshot.map { (pkg,ms) -> names.label(pkg) to ms } else repo.read(date).map { it.label to it.duration }
+                    daily.text = usageText(rows)
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { daily.text = "Usage unavailable; retrying" }
+            }
             handler.postDelayed(this, 2000)
         }
     }
@@ -67,8 +78,9 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         fun dp(n: Int) = (n * resources.displayMetrics.density + 0.5f).toInt()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12),dp(12),dp(12),dp(12)) }
-        val scroll = ScrollView(this).apply { addView(root); clipToPadding = false }
+        val scroll = ScrollView(this).apply { addView(root); clipToPadding = true }
         setContentView(scroll)
+        configureSystemBars(window, scroll)
         scroll.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
@@ -119,6 +131,8 @@ class MainActivity : Activity() {
         }
         button("Stop monitoring") { if (MonitorService.running) startService(Intent(this, MonitorService::class.java).setAction("stop")) }
         status = label(MonitorService.summary)
+        daily = label("Loading today\u0027s usage…")
+        button("View usage history") { startActivity(Intent(this, UsageHistoryActivity::class.java)) }
     }
     override fun onResume() { super.onResume(); refreshPermissions(); refreshSaved() }
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -127,5 +141,5 @@ class MainActivity : Activity() {
     }
     override fun onStart() { super.onStart(); handler.post(refresh) }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
-    override fun onStop() { handler.removeCallbacks(refresh); super.onStop() }
+    override fun onStop() { handler.removeCallbacks(refresh); dailyJob?.cancel(); super.onStop() }
 }

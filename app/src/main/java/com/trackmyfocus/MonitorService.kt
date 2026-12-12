@@ -18,6 +18,7 @@ class MonitorService : Service() {
     companion object {
         @Volatile var summary = "Monitoring stopped"
         @Volatile var running = false
+        @Volatile var snapshot: Pair<String, Map<String,Long>>? = null
     }
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -112,12 +113,14 @@ class MonitorService : Service() {
     private suspend fun loadDay(now: Long) {
         val next = dateAt(now)
         if (next == day) return
+        val rows = repo.read(next)
+        repo.prune(LocalDate.parse(next))
         day = next
         totals.clear()
-        repo.read(day).forEach { totals[it.pkg] = it.duration }
+        rows.forEach { totals[it.pkg] = it.duration }
         pending.filterKeys { it.first == day }.forEach { (k,v) -> totals[k.second] = (totals[k.second] ?: 0) + v }
         cooldowns.clear()
-        repo.prune(LocalDate.parse(day))
+
     }
     private fun add(from: Long, until: Long) {
         val pkg = active ?: return
@@ -135,7 +138,7 @@ class MonitorService : Service() {
         val events = usage.queryEvents(cursor,now)
         val e = UsageEvents.Event()
         var t = cursor
-        while (events.hasNextEvent()) {
+        while (events != null && events.hasNextEvent()) {
             events.getNextEvent(e)
             val at = e.timeStamp.coerceIn(t,now)
             add(t,at); t = at
@@ -145,6 +148,20 @@ class MonitorService : Service() {
             }
         }
         add(t,now); cursor = now
+    }
+    // Seed only the foreground identity; never credit time before the monitoring boundary.
+    private fun foregroundAt(now: Long): String? {
+        val events = usage.queryEvents(now - 3600000L, now)
+        val e = UsageEvents.Event()
+        var pkg: String? = null
+        while (events != null && events.hasNextEvent()) {
+            events.getNextEvent(e)
+            when (e.eventType) {
+                1 -> pkg = e.packageName
+                2 -> if (pkg == e.packageName) pkg = null
+            }
+        }
+        return pkg
     }
     private suspend fun flush() {
         if (pending.isNotEmpty()) {
@@ -161,17 +178,20 @@ class MonitorService : Service() {
         val newZone = ZoneId.systemDefault()
         if (newZone != zone) { flush(); zone = newZone; day = ""; eligible = false; active = null; cursor = s.time }
         loadDay(s.time)
-        if (permitted && eligible && (s.eligible || s.kind == "off" || s.kind == "stop")) account(s.time)
+        if (permitted && eligible && (s.eligible || s.kind == "off")) account(s.time)
         else { active = null; cursor = s.time }
         if (s.kind == "resume" || !s.eligible || s.kind == "off") {
             active = null; cursor = s.time
         }
+        val wasEligible = eligible
         eligible = permitted && s.eligible && s.kind != "off" && s.kind != "stop"
+        if (eligible && (!wasEligible || s.kind == "resume")) active = foregroundAt(s.time)
         if (!permitted || s.kind == "stop" || s.kind == "off" || !eligible || previousDay != day || SystemClock.elapsedRealtime()-lastFlush >= 30000) flush()
         if (!permitted || s.kind == "stop") {
             withContext(Dispatchers.Main) { hide(); stopSelf() }
             return
         }
+        snapshot = day to totals.toMap()
         val pkg = active
         val limits = repo.limits().filter { it.enabled }.associateBy { it.pkg }
         cooldowns.keys.retainAll(limits.keys)
@@ -214,6 +234,7 @@ class MonitorService : Service() {
         handler.removeCallbacks(tick)
         unregisterReceiver(screen)
         hide()
+        snapshot = null
         running = false
         summary = "Monitoring stopped"
         signals.close()
