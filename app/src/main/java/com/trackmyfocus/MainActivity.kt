@@ -19,6 +19,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var daily: TextView
     private var dailyJob: Job? = null
+    private var observedDate: String? = null
+    private var committedRows = emptyList<DailyUsage>()
     private lateinit var saved: TextView
     private lateinit var permissions: TextView
     private val repo by lazy { UsageRepository(this) }
@@ -63,16 +65,26 @@ class MainActivity : Activity() {
     private val refresh = object : Runnable {
         override fun run() {
             status.text = MonitorService.summary.substringBefore("\nToday\u0027s observed usage")
-            if (dailyJob?.isActive != true) dailyJob = scope.launch {
-                try {
-                    val date = LocalDate.now().toString()
-                    val snapshot = MonitorService.snapshot?.takeIf { it.first == date }?.second
-                    val rows = if (snapshot != null) snapshot.map { (pkg,ms) -> names.label(pkg) to ms } else repo.read(date).map { it.label to it.duration }
-                    daily.text = usageText(rows)
-                } catch (e: CancellationException) { throw e } catch (e: Exception) { daily.text = "Usage unavailable; retrying" }
+            val date = LocalDate.now().toString()
+            if (observedDate != date) {
+                dailyJob?.cancel()
+                observedDate = date
+                committedRows = emptyList()
+                dailyJob = scope.launch {
+                    try {
+                        repo.observe(date).collect { rows -> committedRows = rows; renderDaily() }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { observedDate = null; daily.text = "Usage unavailable; retrying" }
+                }
             }
+            renderDaily()
             handler.postDelayed(this, 2000)
         }
+    }
+    private fun renderDaily() {
+        val snapshot = MonitorService.snapshot?.takeIf { it.first == observedDate }?.second
+        val rows = snapshot?.map { (pkg,ms) -> names.label(pkg) to ms } ?: committedRows.map { it.label to it.duration }
+        daily.text = usageText(rows)
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -141,5 +153,5 @@ class MainActivity : Activity() {
     }
     override fun onStart() { super.onStart(); handler.post(refresh) }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
-    override fun onStop() { handler.removeCallbacks(refresh); dailyJob?.cancel(); super.onStop() }
+    override fun onStop() { handler.removeCallbacks(refresh); dailyJob?.cancel(); observedDate = null; super.onStop() }
 }

@@ -3,6 +3,11 @@ on:
   push:
     branches: [main, 'develop/**']
   workflow_dispatch:
+    inputs:
+      stable_signing:
+        description: Require owner-provisioned stable signing
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -21,9 +26,28 @@ jobs:
         with:
           packages: 'platform-tools'
       - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - name: Prepare stable development signing
+        if: github.event_name == 'workflow_dispatch' && inputs.stable_signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -eu
+          test -n "$KEYSTORE_BASE64"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/focus-development.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/focus-development.jks" >> "$GITHUB_ENV"
       - run: gradle --no-daemon :app:assembleDebug :app:testDebugUnitTest
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Verify APK signature
+        run: "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
       - run: cp app/build/outputs/apk/debug/app-debug.apk TrackMyFocus-v0.2.0-debug.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: TrackMyFocus-v0.2.0-debug
+          name: TrackMyFocus-v0.2.0-${{ github.event_name == 'workflow_dispatch' && inputs.stable_signing && 'stable-signed' || 'temporary-debug' }}
           path: TrackMyFocus-v0.2.0-debug.apk
+      - name: Remove signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/focus-development.jks"

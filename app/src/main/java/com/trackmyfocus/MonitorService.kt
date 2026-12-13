@@ -9,7 +9,7 @@ import android.graphics.PixelFormat
 import android.view.*
 import android.widget.*
 import com.trackmyfocus.data.*
-import com.trackmyfocus.tracking.splitByDay
+import com.trackmyfocus.tracking.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.time.*
@@ -38,7 +38,7 @@ class MonitorService : Service() {
     private var zone = ZoneId.systemDefault()
     private var day = ""
     private val totals = mutableMapOf<String, Long>()
-    private val pending = mutableMapOf<Pair<String,String>, Long>()
+    private val pending = CheckpointBuffer()
     private val cooldowns = mutableMapOf<String, Pair<Int,Long>>()
     private var lastFlush = 0L
     private var stopping = false
@@ -118,7 +118,7 @@ class MonitorService : Service() {
         day = next
         totals.clear()
         rows.forEach { totals[it.pkg] = it.duration }
-        pending.filterKeys { it.first == day }.forEach { (k,v) -> totals[k.second] = (totals[k.second] ?: 0) + v }
+        pending.snapshot().filterKeys { it.first == day }.forEach { (k,v) -> totals[k.second] = (totals[k.second] ?: 0) + v }
         cooldowns.clear()
 
     }
@@ -127,7 +127,7 @@ class MonitorService : Service() {
         if (pkg == packageName) return
         for (slice in splitByDay(from,until,zone)) {
             val key = slice.date to pkg
-            pending[key] = (pending[key] ?: 0) + slice.durationMs
+            pending.add(key, slice.durationMs)
             if (slice.date == day) totals[pkg] = (totals[pkg] ?: 0) + slice.durationMs
         }
     }
@@ -164,11 +164,12 @@ class MonitorService : Service() {
         return pkg
     }
     private suspend fun flush() {
-        if (pending.isNotEmpty()) {
+        if (pending.snapshot().isNotEmpty()) {
             val now = System.currentTimeMillis()
-            val rows = pending.map { (key,delta) -> DailyUsage(key.first,key.second,names.label(key.second),delta,now) }
+            pending.flush { batch ->
+            val rows = batch.map { (key,delta) -> DailyUsage(key.first,key.second,names.label(key.second),delta,now) }
             repo.checkpoint(rows)
-            pending.clear()
+            }
         }
         lastFlush = SystemClock.elapsedRealtime()
     }
@@ -186,7 +187,7 @@ class MonitorService : Service() {
         val wasEligible = eligible
         eligible = permitted && s.eligible && s.kind != "off" && s.kind != "stop"
         if (eligible && (!wasEligible || s.kind == "resume")) active = foregroundAt(s.time)
-        if (!permitted || s.kind == "stop" || s.kind == "off" || !eligible || previousDay != day || SystemClock.elapsedRealtime()-lastFlush >= 30000) flush()
+        if (!permitted || s.kind == "stop" || s.kind == "off" || !eligible || previousDay != day || checkpointDue(SystemClock.elapsedRealtime(), lastFlush)) flush()
         if (!permitted || s.kind == "stop") {
             withContext(Dispatchers.Main) { hide(); stopSelf() }
             return
@@ -199,8 +200,7 @@ class MonitorService : Service() {
         val observed = totals[pkg] ?: 0L
         val nowElapsed = SystemClock.elapsedRealtime()
         val previous = cooldowns[pkg]
-        val shouldRemind = eligible && pkg != null && limit != null && observed >= limit.minutes*60000L &&
-            (previous == null || previous.first != limit.minutes || nowElapsed-previous.second >= 300000)
+        val shouldRemind = eligible && pkg != null && limit != null && reminderDue(observed, limit.minutes, limit.enabled, previous, nowElapsed)
         summary = "Monitoring active\nCurrent: " + (pkg?.let { names.label(it) } ?: "Waiting for app switch") +
             "\nToday's observed usage\n" + totals.entries.sortedByDescending { it.value }.joinToString("\n") { names.label(it.key) + ": " + it.value/60000 + "m " + (it.value/1000)%60 + "s" }
         withContext(Dispatchers.Main) {

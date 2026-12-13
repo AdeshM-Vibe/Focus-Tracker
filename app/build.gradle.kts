@@ -3,6 +3,16 @@ android {
     namespace = "com.trackmyfocus"
     compileSdk = 36
     defaultConfig { applicationId = "com.trackmyfocus"; minSdk = 27; targetSdk = 36; versionCode = 3; versionName = "0.2.0" }
+    val stableKey = System.getenv("ANDROID_KEYSTORE_PATH")
+    if (!stableKey.isNullOrBlank()) {
+        signingConfigs.create("development") {
+            storeFile = file(stableKey)
+            storePassword = requireNotNull(System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+            keyAlias = requireNotNull(System.getenv("ANDROID_KEY_ALIAS"))
+            keyPassword = requireNotNull(System.getenv("ANDROID_KEY_PASSWORD"))
+        }
+        buildTypes.getByName("debug").signingConfig = signingConfigs.getByName("development")
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
