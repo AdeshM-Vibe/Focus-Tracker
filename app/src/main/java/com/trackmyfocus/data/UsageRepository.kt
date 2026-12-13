@@ -8,9 +8,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-class UsageRepository(context: Context) {
+class UsageRepository(context: Context, private val db: FocusDatabase = FocusDatabase.get(context)) {
     private val app = context.applicationContext
-    private val db = FocusDatabase.get(app)
     fun observe(date: String) = db.usage().observe(date)
     suspend fun read(date: String) = db.usage().read(date)
     fun observeLimits() = db.limits().observe()
