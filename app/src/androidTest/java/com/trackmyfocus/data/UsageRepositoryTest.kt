@@ -64,16 +64,18 @@ class UsageRepositoryTest {
     @Test fun survivesDatabaseReopen() = runBlocking {
         val name = "integration-" + UUID.randomUUID() + ".db"
         try {
-            Room.databaseBuilder(context,FocusDatabase::class.java,name).build().use { first ->
+            val first = Room.databaseBuilder(context,FocusDatabase::class.java,name).build()
+            try {
                 val store = UsageRepository(context,first)
                 store.checkpoint(listOf(row("a",6000)))
                 store.saveLimit(AppLimit("a",2))
-            }
-            Room.databaseBuilder(context,FocusDatabase::class.java,name).build().use { second ->
+            } finally { first.close() }
+            val second = Room.databaseBuilder(context,FocusDatabase::class.java,name).build()
+            try {
                 val store = UsageRepository(context,second)
                 assertEquals(6000L,store.read(day).single().duration)
                 assertEquals(AppLimit("a",2),store.limits().single())
-            }
+            } finally { second.close() }
         } finally { context.deleteDatabase(name) }
         Unit
     }
