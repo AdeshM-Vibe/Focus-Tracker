@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.trackmyfocus"
     compileSdk = 36
-    defaultConfig { applicationId = "com.trackmyfocus"; minSdk = 27; targetSdk = 36; versionCode = 3; versionName = "0.2.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
+    defaultConfig { applicationId = "com.trackmyfocus"; minSdk = 27; targetSdk = 36; versionCode = 4; versionName = "0.2.0"; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
     val stableKey = System.getenv("ANDROID_KEYSTORE_PATH")
     if (!stableKey.isNullOrBlank()) {
         signingConfigs.create("development") {
